@@ -187,22 +187,67 @@ somebody runs a recipe days later.
   service account or its IAM. Those belong in your cloud module and in the
   `dataiku` provider. This module only prepares the host.
 - **It does not manage the cluster.** `gke_cluster_name` fetches a kubeconfig
-  for a cluster you already have. There is no equivalent for EKS or AKS: for
-  those, install the CLI yourself in your own user-data, or bake it into the
-  image.
-- **It assumes outbound internet.** `get.docker.com`, `dl.k8s.io` and
-  `dl.google.com` are hardcoded, unlike `download_base_url`. An air-gapped host
-  needs a machine image that already carries these tools; each install step is
-  skipped when the command is already present, so that works.
-- **It does not pin Docker.** Only kubectl has a version variable, because
-  kubectl tolerates one minor version of skew from the cluster and will
-  eventually stop talking to it.
+  for a cluster you already have. For EKS, `eks_tools` below installs what
+  Dataiku's EKS plugin needs and the plugin does the rest. There is no
+  equivalent for AKS: install the CLI yourself in your own user-data, or bake
+  it into the image.
+- **It assumes outbound internet.** `get.docker.com`, `dl.k8s.io`,
+  `dl.google.com`, `awscli.amazonaws.com` and `github.com` are hardcoded,
+  unlike `download_base_url`. An air-gapped host needs a machine image that
+  already carries these tools; each install step is skipped when the command
+  is already present, so that works.
+- **It does not pin Docker.** kubectl and aws-iam-authenticator have version
+  variables. kubectl needs one most, because it tolerates one minor version of
+  skew from the cluster and will eventually stop talking to it.
 - **It does not rerun on reboot.** The existing "DSS is already installed" guard
   exits before any of this, so a reboot does not reinstall Docker, and equally,
   turning `containerized_execution` on for an instance that is already up does
   nothing until you rebuild it or run the steps by hand.
 - **It does not verify anything worked.** There is no post-install check that
   the DSS user can actually reach the socket.
+
+## Amazon EKS tools
+
+Off by default. `eks_tools = true` installs what
+[Dataiku's EKS plugin](https://doc.dataiku.com/dss/latest/containers/eks/managed.html)
+calls on the host, so that DSS can create an EKS cluster or attach to one:
+
+```hcl
+module "bootstrap" {
+  source  = "amrutp24/dss-bootstrap/null"
+  version = "~> 0.4"
+
+  dss_version = "15.2.0"
+  eks_tools   = true
+}
+```
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `eks_tools` | `false` | Installs kubectl, the AWS CLI (version 2) and aws-iam-authenticator. |
+| `kubectl_version` | `""` | As above. Shared with `containerized_execution`. |
+| `aws_iam_authenticator_version` | `""` | Release to install, e.g. `0.7.25`, without a leading v. Empty takes the newest. |
+
+The plugin downloads eksctl itself, so that is not here. aws-iam-authenticator
+is, because the plugin runs `aws-iam-authenticator version` before anything
+else and stops when it is missing.
+
+It does not need `containerized_execution`. Creating, starting, stopping and
+attaching a cluster work without a Docker daemon on the host. Set both on a
+host that will also run recipes in the cluster, since those need images built.
+
+This installs tools and nothing else. The plugin uses the host's own
+credentials, so on EC2 the instance needs a role that may do what you ask of
+it. To let DSS create clusters that is the set of policies eksctl documents
+as [its minimum](https://docs.aws.amazon.com/eks/latest/eksctl/minimum-iam-policies.html).
+
+The three downloads give up and retry when a connection stalls for 30
+seconds. A stalled download is not an error to curl, so without that a host
+can wait on one for good.
+
+Checked by running the block in Ubuntu 24.04 and AlmaLinux 9 containers, and
+the same three tools at the same versions were on the host when DSS 15.2.0
+created and deleted an EKS cluster through the plugin.
 
 ## Getting the API key out
 
@@ -247,11 +292,11 @@ terraform test
 
 The module creates nothing, so every check happens at plan time against the
 rendered script: no credentials, no cloud, no cleanup, and it runs in about a
-second. Thirty-two cases, 64 assertions, covering the conditional blocks, the
+second. Forty-seven cases, 84 assertions, covering the conditional blocks, the
 reinstall guard, that the installer never runs as root, that the containerized
-execution blocks are absent until asked for and correctly ordered when they are,
-and that each variable validation actually fires on the input it is meant to
-reject.
+execution and EKS blocks are absent until asked for and correctly ordered when
+they are, and that each variable validation actually fires on the input it is
+meant to reject.
 
 Assertions that name a command match line by line with everything from a `#`
 onwards removed, so a comment mentioning the command cannot satisfy them. Two

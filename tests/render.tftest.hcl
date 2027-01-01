@@ -647,6 +647,222 @@ run "containerized_execution_carries_no_carriage_returns" {
   }
 }
 
+run "eks_tools_render_nothing_by_default" {
+  command = plan
+
+  # Opt-in like containerized execution, and checked the same strict way:
+  # these strings appear nowhere else in the template, comments included.
+  assert {
+    condition = alltrue([
+      !strcontains(output.install_script, "aws-iam-authenticator"),
+      !strcontains(output.install_script, "awscli"),
+      !strcontains(output.install_script, "STALL_GUARD"),
+    ])
+    error_message = "EKS tooling leaked into the default script."
+  }
+}
+
+run "eks_tools_install_kubectl_the_aws_cli_and_the_authenticator" {
+  command = plan
+
+  variables {
+    eks_tools = true
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "--output /usr/local/bin/kubectl")
+    ])
+    error_message = "Nothing installs kubectl, which the EKS plugin calls."
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_CLI_ARCH.zip")
+    ])
+    error_message = "Nothing downloads the AWS CLI."
+  }
+
+  # The symlink on the default PATH is what makes it reachable from DSS,
+  # which shells out without a login shell.
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "/aws/install\" --bin-dir /usr/local/bin")
+    ])
+    error_message = "The AWS CLI is not installed onto the default PATH."
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "--output /usr/local/bin/aws-iam-authenticator")
+    ])
+    error_message = "Nothing installs aws-iam-authenticator, which the EKS plugin checks for before anything else."
+  }
+
+  # Creating and attaching a cluster need no Docker daemon, so asking for the
+  # tools must not bring one along.
+  assert {
+    condition = !anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "docker")
+    ])
+    error_message = "eks_tools on its own installed or configured Docker."
+  }
+
+  assert {
+    condition     = !strcontains(output.install_script, "gcloud")
+    error_message = "GCP wiring rendered without any GCP variable being set."
+  }
+}
+
+run "the_architecture_is_known_before_the_eks_downloads" {
+  command = plan
+
+  variables {
+    eks_tools = true
+  }
+
+  # HOST_ARCH used to be set inside the Docker section. Every download here
+  # is per-architecture, and the script runs with unset variables as errors.
+  assert {
+    condition = anytrue([
+      for line in split("\n", split("--output /usr/local/bin/kubectl", output.install_script)[0]) :
+      strcontains(split("#", line)[0], "HOST_ARCH=\"amd64\"")
+    ])
+    error_message = "HOST_ARCH is not set before the first download that needs it."
+  }
+}
+
+run "an_unpinned_authenticator_follows_the_release_redirect" {
+  command = plan
+
+  variables {
+    eks_tools = true
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "https://github.com/kubernetes-sigs/aws-iam-authenticator/releases/latest")
+    ])
+    error_message = "With no aws_iam_authenticator_version the script must find the newest release."
+  }
+
+  # GitHub's API allows an address sixty calls an hour without a token, and
+  # hosts behind one NAT share an address.
+  assert {
+    condition = !anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "api.github.com")
+    ])
+    error_message = "The script calls GitHub's API at boot, which is rate limited per address."
+  }
+}
+
+run "a_pinned_authenticator_version_is_used_verbatim" {
+  command = plan
+
+  variables {
+    eks_tools                     = true
+    aws_iam_authenticator_version = "0.7.25"
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "AUTHENTICATOR_VERSION=\"0.7.25\"")
+    ])
+    error_message = "The pinned aws-iam-authenticator version did not reach the script."
+  }
+}
+
+# Regression: a release download from GitHub stalled part-way in a test run
+# and curl waited on it for ten minutes, until it was killed. A stalled
+# connection is not an error to curl, so --retry never fired. At boot that is
+# a host that never finishes installing.
+run "eks_downloads_give_up_on_a_stalled_connection" {
+  command = plan
+
+  variables {
+    eks_tools = true
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", output.install_script) :
+      strcontains(split("#", line)[0], "STALL_GUARD=\"--connect-timeout 20 --speed-limit 1024 --speed-time 30\"")
+    ])
+    error_message = "Nothing defines what counts as a stalled download."
+  }
+
+  assert {
+    condition = alltrue([
+      for line in split("\n", split("# Amazon EKS tools.", output.install_script)[1]) :
+      strcontains(line, "$STALL_GUARD")
+      if strcontains(split("#", line)[0], "curl --fail")
+    ])
+    error_message = "A download in the EKS section can wait forever on a stalled connection."
+  }
+}
+
+run "eks_tools_sit_beside_containerized_execution" {
+  command = plan
+
+  variables {
+    containerized_execution = true
+    eks_tools               = true
+  }
+
+  assert {
+    condition = alltrue([
+      anytrue([
+        for line in split("\n", output.install_script) :
+        strcontains(split("#", line)[0], "sh /tmp/get-docker.sh")
+      ]),
+      anytrue([
+        for line in split("\n", output.install_script) :
+        strcontains(split("#", line)[0], "--output /usr/local/bin/aws-iam-authenticator")
+      ]),
+    ])
+    error_message = "With both set the script must install Docker and the EKS tools."
+  }
+
+  # Both features want kubectl. It is one block with a gate of its own, not
+  # a copy in each.
+  assert {
+    condition     = length(split("--output /usr/local/bin/kubectl", output.install_script)) == 2
+    error_message = "kubectl is installed more than once, or not at all."
+  }
+
+  assert {
+    condition     = length(split("HOST_ARCH=\"amd64\"", output.install_script)) == 2
+    error_message = "The architecture is worked out more than once, or not at all."
+  }
+}
+
+run "eks_tools_carry_no_carriage_returns" {
+  command = plan
+
+  variables {
+    containerized_execution = true
+    eks_tools               = true
+  }
+
+  assert {
+    condition     = !strcontains(output.install_script, "\r")
+    error_message = "The script contains CR with the EKS tools enabled."
+  }
+
+  assert {
+    condition     = !strcontains(output.cloud_init, "\r")
+    error_message = "The cloud-init document contains CR with the EKS tools enabled."
+  }
+}
+
 run "custom_paths_and_port_are_honoured" {
   command = plan
 

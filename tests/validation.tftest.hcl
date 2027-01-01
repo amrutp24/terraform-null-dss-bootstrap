@@ -70,6 +70,19 @@ run "rejects_a_kubectl_version_without_its_leading_v" {
   expect_failures = [var.kubectl_version]
 }
 
+run "rejects_an_authenticator_version_with_a_leading_v" {
+  command = plan
+
+  variables {
+    eks_tools = true
+    # The download path adds the v, so "v0.7.25" asks for /vv0.7.25/ and is a
+    # 404 at boot.
+    aws_iam_authenticator_version = "v0.7.25"
+  }
+
+  expect_failures = [var.aws_iam_authenticator_version]
+}
+
 run "rejects_a_registry_url_where_a_host_belongs" {
   command = plan
 
