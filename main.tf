@@ -27,6 +27,9 @@ locals {
     gke_cluster_name        = var.gke_cluster_name
     gke_cluster_zone        = var.gke_cluster_zone
     build_base_image        = var.build_base_image
+
+    eks_tools                     = var.eks_tools
+    aws_iam_authenticator_version = var.aws_iam_authenticator_version
   })
 
   # The script runs on Linux, so it must not carry CRLF. .gitattributes pins

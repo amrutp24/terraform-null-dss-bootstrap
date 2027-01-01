@@ -182,3 +182,35 @@ variable "build_base_image" {
   type        = bool
   default     = false
 }
+
+variable "eks_tools" {
+  description = <<-EOT
+    Whether the script installs what Dataiku's EKS plugin calls on the host:
+    kubectl, the AWS CLI and aws-iam-authenticator. The plugin downloads
+    eksctl itself.
+
+    Separate from containerized_execution because it needs no Docker daemon:
+    creating, starting, stopping and attaching a cluster work without one.
+    Set both on a host that will also run recipes in the cluster.
+
+    This installs tools only. The credentials the plugin uses are the host's
+    own, so an EC2 instance also needs a role that may do what you ask of it.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "aws_iam_authenticator_version" {
+  description = <<-EOT
+    aws-iam-authenticator release to install, for example "0.7.25", without a
+    leading v. Empty takes the newest release. Only read when eks_tools is
+    set.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.aws_iam_authenticator_version == "" || can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.aws_iam_authenticator_version))
+    error_message = "aws_iam_authenticator_version must be empty or a release like 0.7.25, without a leading v: the download path adds it."
+  }
+}

@@ -73,6 +73,20 @@ fi
 # install / fail / install-deps / reinstall loop.
 log "installing OS dependencies"
 "$UNPACKED/scripts/install/install-deps.sh" -yes
+%{ if containerized_execution || eks_tools ~}
+
+# Aborting on an unknown machine type is the right call: every download below
+# is per-architecture, and guessing puts a binary on the host that fails with
+# "cannot execute binary file" much later, in someone else's error report.
+case "$(uname -m)" in
+  x86_64) HOST_ARCH="amd64" ;;
+  aarch64 | arm64) HOST_ARCH="arm64" ;;
+  *)
+    log "unsupported architecture $(uname -m) for the tools this host was asked to carry"
+    exit 1
+    ;;
+esac
+%{ endif ~}
 %{ if containerized_execution ~}
 
 # ---------------------------------------------------------------------------
@@ -99,18 +113,6 @@ log "installing OS dependencies"
 # Each step is guarded anyway, for the case where this runs on an image that
 # already carries some of these tools.
 # ---------------------------------------------------------------------------
-
-# Aborting on an unknown machine type is the right call: every download below
-# is per-architecture, and guessing puts a binary on the host that fails with
-# "cannot execute binary file" much later, in someone else's error report.
-case "$(uname -m)" in
-  x86_64) HOST_ARCH="amd64" ;;
-  aarch64 | arm64) HOST_ARCH="arm64" ;;
-  *)
-    log "unsupported architecture $(uname -m) for containerized execution"
-    exit 1
-    ;;
-esac
 
 if command -v docker >/dev/null 2>&1; then
   log "docker is already installed, leaving it alone"
@@ -164,6 +166,8 @@ systemctl start docker || log "warning: could not start dockerd, is systemd runn
 # not exist" and takes the boot with it.
 getent group docker >/dev/null 2>&1 || groupadd docker
 usermod -aG docker "$DSS_USER"
+%{ endif ~}
+%{ if containerized_execution || eks_tools ~}
 
 if command -v kubectl >/dev/null 2>&1; then
   log "kubectl is already installed, leaving it alone"
@@ -180,6 +184,88 @@ else
     --output /usr/local/bin/kubectl \
     "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/$HOST_ARCH/kubectl"
   chmod 0755 /usr/local/bin/kubectl
+fi
+%{ endif ~}
+%{ if eks_tools ~}
+
+# ---------------------------------------------------------------------------
+# Amazon EKS tools.
+#
+# What Dataiku's EKS plugin calls on the host besides kubectl: the AWS CLI and
+# aws-iam-authenticator. The plugin runs "aws-iam-authenticator version" before
+# it does anything else, so a host without it can neither create nor attach a
+# cluster, even where the kubeconfig would never have used it. eksctl is not
+# here because the plugin downloads its own.
+#
+# Gated on its own variable, like the Google Cloud wiring below, so none of it
+# renders unless a caller asked for it. Nothing here needs Docker: creating,
+# starting and stopping a cluster work without a daemon on the host.
+# ---------------------------------------------------------------------------
+
+# A connection that stalls part-way is not an error to curl, so --retry alone
+# never fires and the boot waits on it for good. This makes a download that
+# moves less than 1 kB a second for 30 seconds fail, which --retry then
+# treats like any other timeout. Seen on a release download from GitHub.
+STALL_GUARD="--connect-timeout 20 --speed-limit 1024 --speed-time 30"
+
+if command -v aws >/dev/null 2>&1; then
+  log "the AWS CLI is already installed, leaving it alone"
+else
+  # Amazon's archive names do not match Kubernetes': x86_64 and aarch64, not
+  # amd64 and arm64.
+  case "$HOST_ARCH" in
+    amd64) AWS_CLI_ARCH="x86_64" ;;
+    arm64) AWS_CLI_ARCH="aarch64" ;;
+  esac
+
+  # Amazon ships version 2 of the CLI as a zip and nothing else. Ubuntu 24.04
+  # has no awscli package at all, and the ones other distributions carry are
+  # version 1. Python could unpack the archive but would drop the executable
+  # bits, and the installer inside does not survive that.
+  if ! command -v unzip >/dev/null 2>&1; then
+    log "installing unzip"
+    if command -v apt-get >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unzip
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y --quiet unzip
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y --quiet unzip
+    elif command -v zypper >/dev/null 2>&1; then
+      zypper --non-interactive install unzip
+    fi
+  fi
+
+  # Aborts on failure, same reasoning as kubectl: this was opted into. The
+  # archive unpacks into a directory of its own so that clearing up afterwards
+  # is one directory nothing else ever used.
+  log "installing the AWS CLI"
+  AWS_CLI_TMP="$(mktemp -d)"
+  curl --fail --location --retry 5 --retry-delay 10 $STALL_GUARD \
+    --output "$AWS_CLI_TMP/awscliv2.zip" \
+    "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_CLI_ARCH.zip"
+  unzip -q "$AWS_CLI_TMP/awscliv2.zip" -d "$AWS_CLI_TMP"
+  "$AWS_CLI_TMP/aws/install" --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+  rm -rf "$AWS_CLI_TMP"
+fi
+
+if command -v aws-iam-authenticator >/dev/null 2>&1; then
+  log "aws-iam-authenticator is already installed, leaving it alone"
+else
+  log "installing aws-iam-authenticator"
+  AUTHENTICATOR_VERSION="${aws_iam_authenticator_version}"
+  if [ -z "$AUTHENTICATOR_VERSION" ]; then
+    # The releases page redirects to the newest tag, and where it lands is the
+    # answer. GitHub's API would say the same, but it allows an address sixty
+    # calls an hour without a token, and hosts behind one NAT share an address.
+    LATEST_RELEASE="$(curl --fail --silent --show-error --location --retry 5 --retry-delay 10 $STALL_GUARD \
+      --output /dev/null --write-out '%%{url_effective}' \
+      https://github.com/kubernetes-sigs/aws-iam-authenticator/releases/latest)"
+    AUTHENTICATOR_VERSION="$${LATEST_RELEASE##*/v}"
+  fi
+  curl --fail --location --retry 5 --retry-delay 10 $STALL_GUARD \
+    --output /usr/local/bin/aws-iam-authenticator \
+    "https://github.com/kubernetes-sigs/aws-iam-authenticator/releases/download/v$AUTHENTICATOR_VERSION/aws-iam-authenticator_$${AUTHENTICATOR_VERSION}_linux_$HOST_ARCH"
+  chmod 0755 /usr/local/bin/aws-iam-authenticator
 fi
 %{ endif ~}
 %{ if gcloud_registry_host != "" || gke_cluster_name != "" ~}
