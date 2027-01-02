@@ -73,20 +73,6 @@ fi
 # install / fail / install-deps / reinstall loop.
 log "installing OS dependencies"
 "$UNPACKED/scripts/install/install-deps.sh" -yes
-%{ if containerized_execution || eks_tools ~}
-
-# Aborting on an unknown machine type is the right call: every download below
-# is per-architecture, and guessing puts a binary on the host that fails with
-# "cannot execute binary file" much later, in someone else's error report.
-case "$(uname -m)" in
-  x86_64) HOST_ARCH="amd64" ;;
-  aarch64 | arm64) HOST_ARCH="arm64" ;;
-  *)
-    log "unsupported architecture $(uname -m) for the tools this host was asked to carry"
-    exit 1
-    ;;
-esac
-%{ endif ~}
 %{ if containerized_execution ~}
 
 # ---------------------------------------------------------------------------
@@ -113,6 +99,22 @@ esac
 # Each step is guarded anyway, for the case where this runs on an image that
 # already carries some of these tools.
 # ---------------------------------------------------------------------------
+%{ endif ~}
+%{ if containerized_execution || eks_tools ~}
+
+# Aborting on an unknown machine type is the right call: every download below
+# is per-architecture, and guessing puts a binary on the host that fails with
+# "cannot execute binary file" much later, in someone else's error report.
+case "$(uname -m)" in
+  x86_64) HOST_ARCH="amd64" ;;
+  aarch64 | arm64) HOST_ARCH="arm64" ;;
+  *)
+    log "unsupported architecture $(uname -m) for %{ if containerized_execution }containerized execution%{ else }the tools this host was asked to carry%{ endif }"
+    exit 1
+    ;;
+esac
+%{ endif ~}
+%{ if containerized_execution ~}
 
 if command -v docker >/dev/null 2>&1; then
   log "docker is already installed, leaving it alone"

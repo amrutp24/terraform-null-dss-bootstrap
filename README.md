@@ -122,6 +122,39 @@ live one. DSS never runs as root. With `create_api_key` left on, the script wait
 for the backend to answer before calling `dsscli`, so minting the key does not
 race startup.
 
+## Changing the script under a running machine
+
+The script runs once, at first boot. Changing an input later installs nothing
+on a host that is already up, but the cloud still sees a different script, and
+what it does about that depends on the resource:
+
+| Resource | Attribute | A changed script |
+|----------|-----------|------------------|
+| `aws_instance` | `user_data` | Stops and starts the instance, or replaces it when `user_data_replace_on_change` is on |
+| `google_compute_instance` | `metadata_startup_script` | Replaces the instance |
+| `azurerm_linux_virtual_machine` | `custom_data` | Replaces the machine |
+
+A replaced machine gets a new boot disk. If DSS keeps its data there, the data
+goes with the old one. When you wire this module in yourself, tell Terraform to
+leave the script alone once the machine exists:
+
+```hcl
+resource "google_compute_instance" "dss" {
+  metadata_startup_script = module.bootstrap.install_script
+
+  lifecycle {
+    ignore_changes = [metadata_startup_script]
+  }
+}
+```
+
+Upgrading this module can change the script as well, without any input of
+yours changing. 0.4.0 did that to callers with `containerized_execution` on:
+it moved one block and reworded one message. 0.4.1 renders the 0.3.1 script
+again for them, byte for byte, and two tests now pin the hash of the default
+script and of the containerized execution one so that a release cannot change
+either by accident.
+
 ## Containerized execution (Elastic AI)
 
 Off by default. `containerized_execution = true` also prepares the host to run
@@ -292,7 +325,7 @@ terraform test
 
 The module creates nothing, so every check happens at plan time against the
 rendered script: no credentials, no cloud, no cleanup, and it runs in about a
-second. Forty-seven cases, 84 assertions, covering the conditional blocks, the
+second. Forty-nine cases, 86 assertions, covering the conditional blocks, the
 reinstall guard, that the installer never runs as root, that the containerized
 execution and EKS blocks are absent until asked for and correctly ordered when
 they are, and that each variable validation actually fires on the input it is
