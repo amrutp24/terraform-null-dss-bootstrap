@@ -3,6 +3,11 @@
 Renders the script that installs [Dataiku DSS](https://www.dataiku.com/) on a
 Linux host.
 
+> This is an independent community project. It is not affiliated with,
+> endorsed by or supported by Dataiku. Dataiku and Dataiku DSS are
+> trademarks of Dataiku. DSS is Dataiku's software under Dataiku's licence:
+> this module downloads it from Dataiku and contains none of it.
+
 This module **creates no infrastructure and declares no provider**. It takes a
 DSS version and some settings and gives back a shell script and a cloud-init
 document. Where that runs is your choice, which is what keeps it usable on any
@@ -346,11 +351,14 @@ machine, so both now have a test that fails without the fix.
 
 The `dataiku` provider talks to the DSS public REST API.
 
-Whether a given instance serves it depends on the version and the licence, so
-check rather than assume. A stock DSS 15 Community Edition answered the API with
-no licence installed, and projects, groups, users, connections and scenarios were
-all created through it. An older `dataiku/dss` container, by contrast, refused with `DSS API is not
-available with your Free Edition license`.
+Dataiku's documentation says DSS
+[requires a licence](https://doc.dataiku.com/dss/latest/operations/license.html).
+The Free Edition one costs nothing and comes from the registration form DSS
+shows on first start. Whether a given instance then serves the API depends
+on the version and the licence, so check rather than assume. A registered
+Free Edition of DSS 14.7.0, in Docker, answered it. An older `dataiku/dss`
+container refused with `DSS API is not available with your Free Edition
+license`.
 
 The check that matters is whether the API answers at all:
 
@@ -389,7 +397,9 @@ rejects a bad licence much later where the cause is no longer visible.
 
 Neither removes the DSS login page. DSS always asks for credentials. What
 they remove is the Free Edition registration form, which otherwise needs a
-human in a browser on every rebuild.
+human in a browser on every rebuild. Whether your licence allows more than
+one instance is between you and Dataiku, so check its terms before reusing
+one.
 
 ## License
 
