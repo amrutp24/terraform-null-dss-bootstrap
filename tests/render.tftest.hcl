@@ -890,3 +890,35 @@ run "custom_paths_and_port_are_honoured" {
     error_message = "The port output does not follow the variable."
   }
 }
+
+# Regression: 0.4.0 moved the architecture check so that the EKS tools could
+# share it, and reworded its error message. Nothing the script does changed,
+# but every caller with containerized_execution on rendered different bytes,
+# and Compute Engine and Azure replace a machine whose startup script changed.
+# On a machine that keeps DSS's data on its boot disk, that is the data gone.
+#
+# The two hashes below are what 0.3.1 rendered. A failure here is not always a
+# bug: some fixes have to reach callers who turned nothing on. When that is the
+# intent, update the hash and say so in the release notes, because for some of
+# those callers the upgrade costs a machine.
+run "the_default_script_is_the_one_callers_already_have" {
+  command = plan
+
+  assert {
+    condition     = sha256(output.install_script) == "19a682413ff056b73b105b278c6f680b136fe711730178d9e3031c6b177955b8"
+    error_message = "The default script changed. Compute Engine and Azure replace the machine when it does."
+  }
+}
+
+run "the_containerized_execution_script_is_the_one_callers_already_have" {
+  command = plan
+
+  variables {
+    containerized_execution = true
+  }
+
+  assert {
+    condition     = sha256(output.install_script) == "152a8011058297122d3ce1888d1c7e6e6e5f96649b5dea96cf745e34114a275c"
+    error_message = "The containerized execution script changed. Compute Engine and Azure replace the machine when it does."
+  }
+}
